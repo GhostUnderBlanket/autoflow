@@ -16,7 +16,6 @@ import { useFlowStore } from '../store/flowStore';
 import { exportFlow, importFlows, parseFlowsFile } from '../lib/flowIO';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { ask } from '@tauri-apps/plugin-dialog';
-import { fetchSchedulerState, type FlowJobState } from '../lib/cronService';
 import { runFlowInBackground } from '../lib/backgroundRunner';
 import { openPath } from '@tauri-apps/plugin-opener';
 import { useWorkspaceStore } from '../store/workspaceStore';
@@ -431,24 +430,12 @@ export function HomePage() {
   const [opError,      setOpError]    = useState<string | null>(null);
   const [dragOver,     setDragOver]   = useState(false);
   const [exBusy,       setExBusy]     = useState(false);
-  const [schedules,    setSchedules]  = useState<Map<string, FlowJobState>>(new Map());
   const [selectedIds,  setSelected]   = useState<Set<string>>(new Set());
   const [search,         setSearch]        = useState('');
   const [statusFilter,   setStatusFilter]  = useState('all');
   const [triggerFilter,  setTriggerFilter] = useState('all');
   const [tagFilter,      setTagFilter]     = useState('all');
 
-  useEffect(() => {
-    let alive = true;
-    const tick = async () => {
-      const list = await fetchSchedulerState();
-      if (!alive) return;
-      setSchedules(new Map(list.map(s => [s.flowId, s])));
-    };
-    void tick();
-    const id = setInterval(tick, 30_000);
-    return () => { alive = false; clearInterval(id); };
-  }, [flows]);
 
   // Tauri drag-and-drop: listen for .flow.json files dropped onto the window.
   useEffect(() => {
