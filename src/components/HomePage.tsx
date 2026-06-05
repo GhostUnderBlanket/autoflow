@@ -138,9 +138,8 @@ function Checkbox({ checked, onChange, className }: {
 
 /* ─── FlowCard ─────────────────────────────────────────────── */
 
-function FlowCard({ flow, index, schedule, weather, selected, onToggleSelect, onEdit, onRun, onToggleArm, onTagClick }: {
+function FlowCard({ flow, index, weather, selected, onToggleSelect, onEdit, onRun, onToggleArm, onTagClick }: {
   flow: Flow; index: number;
-  schedule?: FlowJobState;
   weather?: Weather | null;
   selected:       boolean;
   onToggleSelect: () => void;
@@ -823,7 +822,6 @@ export function HomePage() {
                 key={flow.id}
                 flow={flow}
                 index={i}
-                schedule={schedules.get(flow.id)}
                 weather={weatherMap.get(flow.id)}
                 selected={selectedIds.has(flow.id)}
                 onToggleSelect={() => toggleSelect(flow.id)}
