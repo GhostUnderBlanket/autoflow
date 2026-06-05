@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
+import { CronExpressionParser } from 'cron-parser';
 import {
   Plus, Workflow, Clock, Play, Pencil, Timer, Globe, Terminal, GitBranch,
   Download, Upload, Trash2, AlertCircle, CalendarClock, Check, Copy, Search, X, Zap, ZapOff,
@@ -167,6 +168,18 @@ function FlowCard({ flow, index, schedule, weather, selected, onToggleSelect, on
   const cronTrigger = flow.nodes.find(n => n.type === 'trigger' && (n.data as { mode?: string }).mode === 'cron');
   const isCron  = !!cronTrigger;
   const isArmed = cronTrigger ? (cronTrigger.data as { enabled?: boolean }).enabled !== false : false;
+  const cronExpr = cronTrigger ? ((cronTrigger.data as { cron?: string }).cron ?? '').trim() : '';
+
+  // Compute next fire using cron-parser (same library as NodePanel) so the
+  // display is consistent with the editor panel. The Rust scheduler uses
+  // the `croner` crate internally, which differs from the `cron` crate used
+  // by scheduler_get_state — so nextFire from Rust can be wrong.
+  let localNextFire: number | null = null;
+  if (cronExpr && isArmed) {
+    try {
+      localNextFire = CronExpressionParser.parse(cronExpr).next().toDate().getTime();
+    } catch { /* invalid expression */ }
+  }
 
   return (
     <div
@@ -281,13 +294,13 @@ function FlowCard({ flow, index, schedule, weather, selected, onToggleSelect, on
               <Clock size={11} />
               {ago(flow.lastRun)}
             </span>
-            {schedule?.nextFire && (
+            {localNextFire && (
               <span
                 className="flex items-center gap-1 text-accent-soft"
-                title={`Cron: ${schedule.cron} — next fire ${new Date(schedule.nextFire).toLocaleString()}`}
+                title={`Cron: ${cronExpr} — next fire ${new Date(localNextFire).toLocaleString()}`}
               >
                 <CalendarClock size={11} />
-                in {fromNow(schedule.nextFire)}
+                in {fromNow(localNextFire)}
               </span>
             )}
           </div>
