@@ -379,7 +379,7 @@ const EXAMPLES: FlowTemplate[] = [
   /* ── 21. Webhook trigger — HTTP to flow ─────── */
   {
     name:        'Webhook Trigger — HTTP to Flow',
-    description: 'Starts a local HTTP listener. POST to http://127.0.0.1:3001/run to trigger the flow. The request body is echoed back by the script node. Change the port if 3001 is in use.',
+    description: 'Starts a local HTTP listener. POST to http://127.0.0.1:3001/run with the token from the trigger settings in the X-Autoflow-Token header to trigger the flow. The request body is echoed back by the script node. Change the port if 3001 is in use.',
     tags:        ['example', 'webhook'],
     variables:   {},
     nodes: [

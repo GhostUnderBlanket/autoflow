@@ -1,4 +1,3 @@
-// v0.6.1
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader},
@@ -25,6 +24,8 @@ struct ExecOpts {
     program: String,
     args:    Vec<String>,
     cwd:     Option<String>,
+    /// Extra env vars for the child (script nodes pass ${prev} etc. this way).
+    env:     Option<HashMap<String, String>>,
 }
 
 // ── exec_node ──────────────────────────────────────────────────────────────
@@ -42,6 +43,16 @@ async fn exec_node(
         .stdin(Stdio::null());
     if let Some(ref cwd) = opts.cwd {
         if !cwd.trim().is_empty() { cmd.current_dir(cwd); }
+    }
+    if let Some(ref env) = opts.env {
+        cmd.envs(env);
+        // WSL's bash.exe only forwards Windows env vars that are listed in WSLENV.
+        let mut wslenv = std::env::var("WSLENV").unwrap_or_default();
+        for k in env.keys() {
+            if !wslenv.is_empty() { wslenv.push(':'); }
+            wslenv.push_str(k);
+        }
+        cmd.env("WSLENV", wslenv);
     }
 
     // Hide the console window on Windows so child processes don't pop up.
@@ -783,11 +794,48 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Parse the Content-Length header value from the raw header bytes.
 fn parse_content_length(headers: &[u8]) -> usize {
-    let text = String::from_utf8_lossy(headers);
-    text.lines()
-        .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
-        .and_then(|l| l.splitn(2, ':').nth(1)?.trim().parse().ok())
+    header_value(&String::from_utf8_lossy(headers), "content-length")
+        .and_then(|v| v.parse().ok())
         .unwrap_or(0)
+}
+
+/// Value of the first header called `name` (case-insensitive), trimmed.
+fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    headers.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+/// Constant-time comparison so the token can't be guessed byte by byte from response timing.
+fn token_matches(given: &str, expected: &str) -> bool {
+    let (a, b) = (given.as_bytes(), expected.as_bytes());
+    !b.is_empty() && a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Origins of Autoflow's own webview (Windows, macOS/Linux, `npm run tauri dev`).
+/// Only these get CORS headers, so other web pages can't call the webhook from a browser.
+const APP_ORIGINS: [&str; 4] = ["http://tauri.localhost", "https://tauri.localhost", "tauri://localhost", "http://localhost:1420"];
+
+#[cfg(test)]
+mod webhook_tests {
+    use super::*;
+
+    #[test]
+    fn token_compare() {
+        assert!(token_matches("abc123", "abc123"));
+        assert!(!token_matches("abc124", "abc123"));
+        assert!(!token_matches("abc12", "abc123"));
+        assert!(!token_matches("", ""));
+    }
+
+    #[test]
+    fn header_lookup() {
+        let h = "POST /run HTTP/1.1\r\nX-Autoflow-Token:  t0k \r\nContent-Length: 5";
+        assert_eq!(header_value(h, "x-autoflow-token"), Some("t0k"));
+        assert_eq!(header_value(h, "origin"), None);
+        assert_eq!(parse_content_length(h.as_bytes()), 5);
+    }
 }
 
 // ── Webhook trigger ───────────────────────────────────────────────────────
@@ -799,6 +847,9 @@ struct WebhookFlow {
     port:         u16,
     #[serde(default = "default_webhook_path")]
     path:         String,
+    /// Shared secret callers must send in the X-Autoflow-Token header. Empty = reject everything.
+    #[serde(default)]
+    token:        String,
 }
 fn default_webhook_path() -> String { "/".to_string() }
 
@@ -824,6 +875,7 @@ async fn webhook_reload(
         let fid   = flow.flow_id.clone();
         let port  = flow.port;
         let fpath = flow.path.clone();
+        let token = flow.token.clone();
 
         let handle = tokio::spawn(async move {
             let Ok(listener) = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await else {
@@ -836,6 +888,7 @@ async fn webhook_reload(
                 let app3   = app2.clone();
                 let fid2   = fid.clone();
                 let fpath2 = fpath.clone();
+                let token2 = token.clone();
                 tokio::spawn(async move {
                     // Read until we have the full HTTP request (headers + body).
                     // A single read() often returns only the headers; loop until
@@ -853,47 +906,51 @@ async fn webhook_reload(
                         if raw.len() > 1_048_576 { break; } // 1 MB cap
                     }
                     let text = String::from_utf8_lossy(&raw).to_string();
-                    let first  = text.lines().next().unwrap_or("");
+                    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+                    let first  = head.lines().next().unwrap_or("");
                     let method = first.split_whitespace().next().unwrap_or("").to_uppercase();
+                    let origin = header_value(head, "origin");
 
-                    // CORS headers included on every response so browser fetch works
-                    let cors = concat!(
-                        "Access-Control-Allow-Origin: *\r\n",
-                        "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n",
-                        "Access-Control-Allow-Headers: Content-Type, Authorization\r\n",
-                    );
+                    // CORS only for Autoflow's own window (the "Send test POST" button).
+                    let cors = match origin {
+                        Some(o) if APP_ORIGINS.contains(&o) => format!(
+                            "Access-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Methods: POST\r\nAccess-Control-Allow-Headers: Content-Type, X-Autoflow-Token\r\nVary: Origin\r\n"
+                        ),
+                        _ => String::new(),
+                    };
 
-                    // OPTIONS preflight — respond 204 and stop; do NOT fire the flow
-                    if method == "OPTIONS" {
-                        let resp = format!("HTTP/1.1 204 No Content\r\n{cors}\r\n");
-                        let _ = stream.write_all(resp.as_bytes()).await;
-                        return;
-                    }
-
-                    // Check path match
                     let req_path = first.split_whitespace().nth(1).unwrap_or("/");
                     let path_matches = fpath2 == "/"
                         || req_path == fpath2
                         || req_path.starts_with(&format!("{}/", fpath2));
 
-                    // Only POST (or GET for simple pings) fires the flow
-                    if (method == "POST" || method == "GET") && path_matches {
-                        let body = text.find("\r\n\r\n")
-                            .map(|i| text[i+4..].trim_end_matches('\0').to_string())
-                            .unwrap_or_default();
+                    let (status, extra) = if method == "OPTIONS" {
+                        // Preflight never fires the flow; without CORS headers the browser blocks the real call.
+                        ("204 No Content", "")
+                    } else if origin.is_some() && cors.is_empty() {
+                        ("403 Forbidden", "")
+                    } else if method != "POST" {
+                        ("405 Method Not Allowed", "Allow: POST\r\n")
+                    } else if !path_matches {
+                        ("404 Not Found", "")
+                    } else if !token_matches(header_value(head, "x-autoflow-token").unwrap_or(""), &token2) {
+                        ("401 Unauthorized", "")
+                    } else {
                         let _ = app3.emit("webhook-fire", serde_json::json!({
                             "flowId": fid2,
-                            "body":   body,
+                            "body":   body.trim_end_matches('\0'),
                         }));
-                    }
+                        ("200 OK", "")
+                    };
 
-                    let ok_body = b"{\"ok\":true}";
+                    let resp_body = if status.starts_with("200") { "{\"ok\":true}" }
+                                    else if status.starts_with("204") { "" }
+                                    else { "{\"ok\":false}" };
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\n{cors}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-                        ok_body.len()
+                        "HTTP/1.1 {status}\r\n{cors}{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
                     );
                     let _ = stream.write_all(resp.as_bytes()).await;
-                    let _ = stream.write_all(ok_body).await;
                 });
             }
         });

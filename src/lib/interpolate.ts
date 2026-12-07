@@ -33,12 +33,21 @@ export interface InterpolationContext {
   secrets?: Record<string, string>;
   /** Current forEach loop item, resolved with ${loop.item}. */
   loopItem?: string;
+  /**
+   * When set, run-time data (upstream stdout, node refs, loop items) is not
+   * spliced into the text. The value is handed to this callback, and whatever
+   * it returns (an env var reference) goes into the text instead. Script nodes
+   * use this so webhook / file-watch data can never become shell code.
+   */
+  envRef?: (value: string, isPrev: boolean) => string;
 }
 
 const PLACEHOLDER_RE = /\$\{\s*([^}]+?)\s*\}/g;
 
 export function interpolate(text: string, ctx: InterpolationContext): string {
   if (!text || !text.includes('${')) return text;
+
+  const data = (value: string, isPrev = false) => ctx.envRef ? ctx.envRef(value, isPrev) : value;
 
   return text.replace(PLACEHOLDER_RE, (raw, expr: string) => {
     const key = expr.trim();
@@ -58,7 +67,7 @@ export function interpolate(text: string, ctx: InterpolationContext): string {
 
     // ${loop.item} — current forEach item (whole value)
     if (key === 'loop.item') {
-      return ctx.loopItem !== undefined ? ctx.loopItem : raw;
+      return ctx.loopItem !== undefined ? data(ctx.loopItem) : raw;
     }
 
     // ${loop.item.field} — JSON field extraction from the current loop item
@@ -68,14 +77,14 @@ export function interpolate(text: string, ctx: InterpolationContext): string {
       try {
         const parsed = JSON.parse(ctx.loopItem);
         const val = jsonPath(parsed, field.split('.'));
-        if (val !== undefined) return typeof val === 'string' ? val : JSON.stringify(val);
+        if (val !== undefined) return data(typeof val === 'string' ? val : JSON.stringify(val));
       } catch { /* loop item is not JSON */ }
       return raw;
     }
 
     // ${prev} / ${prev.exit}
     if (key === 'prev' || key === 'prev.stdout') {
-      return joinParentStdout(ctx);
+      return data(joinParentStdout(ctx), true);
     }
     if (key === 'prev.exit' || key === 'prev.exitCode') {
       const last = ctx.parents.length > 0
@@ -97,7 +106,7 @@ export function interpolate(text: string, ctx: InterpolationContext): string {
     const hit    = findResult(ctx.results, head);
     if (!hit) return raw;
 
-    if (!suffix || suffix === 'stdout') return hit.stdout.trim();
+    if (!suffix || suffix === 'stdout') return data(hit.stdout.trim());
     if (suffix === 'exit' || suffix === 'exitCode') {
       return hit.exitCode != null ? String(hit.exitCode) : '';
     }
@@ -107,7 +116,7 @@ export function interpolate(text: string, ctx: InterpolationContext): string {
     try {
       const parsed = JSON.parse(hit.stdout);
       const val = jsonPath(parsed, suffix.split('.'));
-      if (val !== undefined) return typeof val === 'string' ? val : JSON.stringify(val);
+      if (val !== undefined) return data(typeof val === 'string' ? val : JSON.stringify(val));
     } catch { /* stdout is not JSON */ }
     return raw;
   });

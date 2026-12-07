@@ -3,6 +3,7 @@ import type { Flow } from '../types/flow';
 import {
   loadFlows, saveFlow, deleteFlowFile,
 } from '../lib/flowPersistence';
+import { withWebhookTokens } from '../lib/webhookToken';
 
 type NavTarget = 'home' | 'editor' | 'settings' | 'runlog' | 'nodes';
 
@@ -46,7 +47,8 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   requestNav:       (target) => set({ navRequest: target }),
   clearNavRequest:  ()       => set({ navRequest: null }),
 
-  addFlow: (flow) => {
+  addFlow: (input) => {
+    const flow = withWebhookTokens(input);
     set((s) => ({ flows: [...s.flows, flow] }));
     saveFlow(flow);
   },
@@ -90,13 +92,12 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
       const onDisk = await loadFlows();
       // Any flow still marked 'running' on disk was interrupted by a previous crash.
       // Reset to 'idle' so the editor doesn't appear stuck on the next launch.
+      // Webhook triggers saved before tokens existed get one here, so they keep working (with the header).
       const sanitized = onDisk.map(f => {
-        if (f.status === 'running') {
-          const fixed = { ...f, status: 'idle' as const };
-          saveFlow(fixed); // overwrite the stale on-disk status
-          return fixed;
-        }
-        return f;
+        let fixed = withWebhookTokens(f);
+        if (fixed.status === 'running') fixed = { ...fixed, status: 'idle' as const };
+        if (fixed !== f) saveFlow(fixed); // overwrite the stale on-disk copy
+        return fixed;
       });
       set({ flows: sanitized, loaded: true });
     } catch (e) {
