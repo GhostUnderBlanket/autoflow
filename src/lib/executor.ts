@@ -7,7 +7,7 @@ import { sendNotification } from '@tauri-apps/plugin-notification';
 import type { Node, Edge } from '@xyflow/react';
 import type { AppSettings } from '../types/settings';
 import type { LogEntry } from '../types/flow';
-import { interpolate, type NodeRunResult } from './interpolate';
+import { interpolate, type InterpolationContext, type NodeRunResult } from './interpolate';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { useFlowStore } from '../store/flowStore';
 import { useCustomNodeStore } from '../store/customNodeStore';
@@ -93,6 +93,7 @@ function spawnSubprocess(
   args: string[],
   cwd: string | undefined,
   onLog: AddLog,
+  env?: Record<string, string>,
 ): SpawnHandle {
   const captured: string[] = [];
 
@@ -112,7 +113,7 @@ function spawnSubprocess(
 
     try {
       const exitCode = await invoke<number>('exec_node', {
-        opts: { id, program, args, cwd: cwd ?? null },
+        opts: { id, program, args, cwd: cwd ?? null, env: env ?? null },
       });
       return { exitCode, stdout: captured.join('\n') };
     } catch (e) {
@@ -293,19 +294,49 @@ function execNode(
   }
 
   if (type === 'custom') {
-    return customNode(d, interp, onLog, results, parents, id, cwd, settings);
+    return customNode(d, interp, ctx, onLog, results, parents, id, cwd, settings);
   }
 
   // Script node
-  const shell  = (d.shell as string) || settings.defaultShell;
-  const script = interp((d.script as string) ?? '');
+  const shell = (d.shell as string) || settings.defaultShell;
+  const se    = scriptEnv(shell, ctx);
+  const { program, args } = shellCommand(shell, se.interp((d.script as string) ?? ''), se.env);
 
-  let program: string, args: string[];
-  if (shell === 'powershell') { program = 'powershell'; args = ['-NonInteractive', '-Command', script]; }
-  else if (shell === 'bash')  { program = 'bash';        args = ['-c', script]; }
-  else                        { program = 'cmd';         args = ['/c', script]; }
+  return spawnSubprocess(id, program, args, cwd ? interp(cwd) : cwd, onLog, se.env);
+}
 
-  return spawnSubprocess(id, program, args, cwd ? interp(cwd) : cwd, onLog);
+/* ─── Script data passing ──────────────────────────────────── */
+
+/**
+ * Run-time data (${prev}, ${node-id}, ${loop.item}, ...) is passed to scripts as
+ * environment variables and the placeholder becomes a reference to that variable.
+ * Splicing it into the script text let a webhook body or file name run as code.
+ * ${prev} is always available as AUTOFLOW_PREV; other refs get AUTOFLOW_REF_1, _2, ...
+ */
+function scriptEnv(shell: string, ctx: InterpolationContext) {
+  const env: Record<string, string> = { AUTOFLOW_PREV: interpolate('${prev}', ctx) };
+  let n = 0;
+  const ref = (name: string) =>
+    shell === 'powershell' ? `\${env:${name}}` :
+    shell === 'bash'       ? `\${${name}}` :
+    `!${name}!`; // cmd: delayed expansion happens after parsing, so & | > in the value stay text
+  const interp = (s: string) => interpolate(s, {
+    ...ctx,
+    envRef: (value, isPrev) => {
+      const name = isPrev ? 'AUTOFLOW_PREV' : `AUTOFLOW_REF_${++n}`;
+      env[name] = value;
+      return ref(name);
+    },
+  });
+  return { env, interp };
+}
+
+function shellCommand(shell: string, script: string, env: Record<string, string>): { program: string; args: string[] } {
+  if (shell === 'powershell') return { program: 'powershell', args: ['-NonInteractive', '-Command', script] };
+  if (shell === 'bash')       return { program: 'bash', args: ['-c', script] };
+  // /v:on only when a ref was inserted, so plain scripts keep their literal "!" characters.
+  const usesRef = Object.keys(env).some(k => script.includes(`!${k}!`));
+  return { program: 'cmd', args: usesRef ? ['/v:on', '/c', script] : ['/c', script] };
 }
 
 /* ─── File node ────────────────────────────────────────────── */
@@ -620,6 +651,7 @@ function envVarNode(
 function customNode(
   d: Record<string, unknown>,
   interp: (s: string) => string,
+  ctx: InterpolationContext,
   onLog: AddLog,
   results: Map<string, NodeRunResult>,
   parents: string[],
@@ -635,24 +667,24 @@ function customNode(
     return { result: Promise.resolve({ exitCode: 1, stdout: '' }), kill: async () => {} };
   }
 
+  // Script templates get run-time data through env vars (see scriptEnv), JS executors get plain values.
+  const se = def.executor.type === 'script' ? scriptEnv(def.executor.shell, ctx) : null;
+  const fieldInterp = se ? se.interp : interp;
+
   // Interpolate each field value using the standard engine
   const fields: Record<string, string> = {};
   for (const field of def.fields) {
     const raw = (d[field.name] as string) ?? field.default ?? '';
-    fields[field.name] = interp(raw);
+    fields[field.name] = fieldInterp(raw);
   }
 
-  if (def.executor.type === 'script') {
+  if (def.executor.type === 'script' && se) {
     // Replace ${field.NAME} tokens in the template, then pass through interp for ${prev} etc.
-    const resolved = interp(
+    const resolved = se.interp(
       def.executor.template.replace(/\$\{field\.(\w+)\}/g, (_, k) => fields[k] ?? ''),
     );
-    const shell = def.executor.shell;
-    let program: string, args: string[];
-    if (shell === 'powershell') { program = 'powershell'; args = ['-NonInteractive', '-Command', resolved]; }
-    else if (shell === 'bash')  { program = 'bash';        args = ['-c', resolved]; }
-    else                        { program = 'cmd';         args = ['/c', resolved]; }
-    return spawnSubprocess(id, program, args, cwd, onLog);
+    const { program, args } = shellCommand(def.executor.shell, resolved, se.env);
+    return spawnSubprocess(id, program, args, cwd, onLog, se.env);
   }
 
   if (def.executor.type === 'js') {
@@ -719,7 +751,7 @@ export function runFlow(
   const log: AddLog = (msg, level) => {
     let masked = msg;
     for (const val of Object.values(secrets)) {
-      if (val && val.length >= 4) masked = masked.split(val).join('***');
+      if (val) masked = masked.split(val).join('***');
     }
     origOnLog(masked, level);
   };
