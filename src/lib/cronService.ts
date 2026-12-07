@@ -20,6 +20,7 @@ interface WebhookFlow {
   flowId: string;
   port:   number;
   path:   string;
+  token:  string;
 }
 
 export interface FlowJobState {
@@ -63,13 +64,14 @@ function watchOf(flow: Flow): WatchedFlow | null {
 function webhookOf(flow: Flow): WebhookFlow | null {
   const trig = flow.nodes.find(n => n.type === 'trigger' && (n.data as { mode?: string }).mode === 'webhook');
   if (!trig) return null;
-  const d = trig.data as { port?: number; webhookPath?: string; enabled?: boolean };
+  const d = trig.data as { port?: number; webhookPath?: string; enabled?: boolean; webhookToken?: string };
   if (d.enabled === false) return null;
   const port = Number(d.port ?? 0);
   if (!port || port < 1 || port > 65535) return null;
   const rawPath = (d.webhookPath ?? '/').trim() || '/';
   const path = resolveVars(rawPath, flow.variables ?? {});
-  return { flowId: flow.id, port, path: path || '/' };
+  // No token -> the listener rejects every request (fail closed).
+  return { flowId: flow.id, port, path: path || '/', token: d.webhookToken ?? '' };
 }
 
 function deriveSchedules(flows: Flow[]): ScheduledFlow[] {
@@ -137,6 +139,7 @@ export async function initCronService(): Promise<void> {
   unlistenWebhook = await listen<WebhookEvent>('webhook-fire', (e) => {
     console.info('[cronService] webhook-fire', e.payload);
     // Pass request body as trigger output so ${prev} resolves to it in the next node
+    // (script nodes receive it as the AUTOFLOW_PREV env var, never as script text)
     runFlowInBackground(e.payload.flowId, 'cron', e.payload.body ?? '');
   });
 

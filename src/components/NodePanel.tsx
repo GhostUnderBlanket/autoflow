@@ -1,5 +1,5 @@
 import { useMemo, useState, useCallback } from 'react';
-import { X, Timer, Globe, Terminal, GitBranch, Plus, Minus, Check, AlertTriangle, Play, Loader2, FolderOpen, ExternalLink, Repeat2, AppWindow, Hourglass, Workflow, Send, Bell, Cpu, Blocks } from 'lucide-react';
+import { X, Timer, Globe, Terminal, GitBranch, Plus, Minus, Check, AlertTriangle, Play, Loader2, FolderOpen, ExternalLink, Repeat2, AppWindow, Hourglass, Workflow, Send, Bell, Cpu, Blocks, Copy, RefreshCw } from 'lucide-react';
 import { useFlowStore } from '../store/flowStore';
 import { useCustomNodeStore } from '../store/customNodeStore';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
@@ -14,6 +14,7 @@ import { Select } from './ui/Select';
 import { RefField } from './ui/RefField';
 import { getUpstreamNodes } from '../lib/graphRefs';
 import type { BodyRow } from '../lib/executor';
+import { newWebhookToken } from '../lib/webhookToken';
 
 interface NodePanelProps {
   node:           Node | undefined;
@@ -887,7 +888,7 @@ function LaunchAppFields({
 
 /* ─── Webhook test button ────────────────────── */
 
-function WebhookTestButton({ port, path }: { port: number; path: string }) {
+function WebhookTestButton({ port, path, token }: { port: number; path: string; token: string }) {
   const [state, setState] = useState<'idle' | 'sending' | 'ok' | 'error'>('idle');
 
   const send = useCallback(async () => {
@@ -896,7 +897,7 @@ function WebhookTestButton({ port, path }: { port: number; path: string }) {
       const url = `http://127.0.0.1:${port}${path}`;
       const res = await fetch(url, {
         method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Autoflow-Token': token },
         body:    JSON.stringify({ test: true, source: 'Autoflow panel' }),
       });
       setState(res.ok ? 'ok' : 'error');
@@ -904,7 +905,7 @@ function WebhookTestButton({ port, path }: { port: number; path: string }) {
       setState('error');
     }
     setTimeout(() => setState('idle'), 3000);
-  }, [port, path]);
+  }, [port, path, token]);
 
   return (
     <button
@@ -1230,7 +1231,11 @@ export function NodePanel({ node, nodes, edges, onUpdate, onClose, flowVariables
               <ToggleGroup
                 value={(data.mode as 'manual' | 'cron' | 'watch' | 'webhook') ?? 'manual'}
                 options={['manual', 'cron', 'watch', 'webhook']}
-                onChange={v => set('mode', v)}
+                onChange={v => onUpdate(safeNode.id, {
+                  ...data,
+                  mode: v,
+                  ...(v === 'webhook' && !data.webhookToken ? { webhookToken: newWebhookToken() } : {}),
+                })}
               />
             </div>
             {data.mode === 'cron' && (
@@ -1318,17 +1323,41 @@ export function NodePanel({ node, nodes, edges, onUpdate, onClose, flowVariables
                     onChange={v => set('enabled', v === 'on')}
                   />
                 </div>
+                <div>
+                  <FieldLabel>Token</FieldLabel>
+                  <div className="flex items-center gap-1.5">
+                    <TextInput value={(data.webhookToken as string) ?? ''} onChange={() => {}} mono />
+                    <button
+                      onClick={() => { void navigator.clipboard.writeText((data.webhookToken as string) ?? ''); }}
+                      title="Copy token"
+                      className="p-2 rounded-md text-ink-ghost hover:text-ink hover:bg-raised transition-colors"
+                    >
+                      <Copy size={12} />
+                    </button>
+                    <button
+                      onClick={() => set('webhookToken', newWebhookToken())}
+                      title="Generate a new token (old callers stop working)"
+                      className="p-2 rounded-md text-ink-ghost hover:text-ink hover:bg-raised transition-colors"
+                    >
+                      <RefreshCw size={12} />
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-ink-ghost mt-1.5 leading-relaxed">
+                    Callers must send it in the <span className="font-mono">X-Autoflow-Token</span> header. Requests without it get 401.
+                  </p>
+                </div>
                 <div className="rounded-lg bg-raised border border-wire px-3 py-2.5">
                   <p className="text-[11px] text-ink-dim font-mono">
                     POST to <span className="text-ink">http://127.0.0.1:{String(data.port ?? 3000)}{String((data.webhookPath as string) ?? '/')}</span>
                   </p>
                   <p className="text-[10px] text-ink-ghost mt-1">
-                    The request body is available as <span className="font-mono text-ink-dim">${'{'}prev{'}'}</span> in the first downstream node.
+                    The request body is available as <span className="font-mono text-ink-dim">${'{'}prev{'}'}</span> in the first downstream node. Script nodes get it as the <span className="font-mono text-ink-dim">AUTOFLOW_PREV</span> environment variable.
                   </p>
                 </div>
                 <WebhookTestButton
                   port={Number(data.port ?? 3000)}
                   path={((data.webhookPath as string) ?? '/').trim() || '/'}
+                  token={(data.webhookToken as string) ?? ''}
                 />
               </>
             )}
