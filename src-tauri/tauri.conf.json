@@ -1,7 +1,7 @@
 {
     "$schema":  "https://schema.tauri.app/config/2",
     "productName":  "Autoflow",
-    "version":  "0.9.2",
+    "version":  "0.9.3",
     "identifier":  "io.github.ghostunderblanket.autoflow",
     "build":  {
                   "beforeDevCommand":  "npm run dev",
@@ -31,7 +31,7 @@
                                   "open":  true
                               },
                     "updater":  {
-                                    "pubkey":  "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDExQkJBM0I5MTYzNjg2NEYKUldSUGhqWVd1YU83RVlSdVo2SnlPYjVQOFp3TDFMNElZbmMxR29PNVBiSHorRytmbXd5d25teFMK",
+                                    "pubkey":  "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhCMDhDM0RFRjdGMUZFNzkKUldSNS92SDMzc01JaTRQbUw4TzRZdUJ3eWdHdzhqUnVua0VHWTYrcVd1V1hURjJMb25RcDdzT2gK",
                                     "endpoints":  [
                                                       "https://github.com/GhostUnderBlanket/autoflow/releases/latest/download/latest.json"
                                                   ],
